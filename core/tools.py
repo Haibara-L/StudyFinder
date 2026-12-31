@@ -65,8 +65,7 @@ def csv_bytes(headers, rows):
     return stream.getvalue().encode("utf-8-sig")
 
 
-def heading_anchors(text):
-    used, anchors = {}, set()
+def markdown_headings(text):
     fenced = False
     for line in text.splitlines():
         if re.match(r"^\s*(```|~~~)", line):
@@ -76,12 +75,26 @@ def heading_anchors(text):
             continue
         m = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
         if m:
-            title = re.sub(r"<[^>]*>", "", m.group(1))
-            slug = re.sub(r"[^\w\-\s]", "", title.lower()).replace(" ", "-")
-            count = used.get(slug, 0)
-            used[slug] = count + 1
-            anchors.add(slug if count == 0 else f"{slug}-{count}")
+            yield re.sub(r"<[^>]*>", "", m.group(1))
+
+
+def heading_anchors(text):
+    used, anchors = {}, set()
+    for title in markdown_headings(text):
+        slug = re.sub(r"[^\w\-\s]", "", title.lower()).replace(" ", "-")
+        count = used.get(slug, 0)
+        used[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
     return anchors
+
+
+def wiki_heading_exists(text, fragment):
+    """Obsidian links quote the heading itself ([[note#A B]]), not a GitHub-style slug."""
+    def key(title):
+        return re.sub(r"[\W_]+", " ", title.casefold()).strip()
+    known = {key(title) for title in markdown_headings(text)}
+    # [[note#Parent#Child]] points at the last heading of the path.
+    return key(fragment) in known or key(fragment.rsplit("#", 1)[-1]) in known
 
 
 def check_links(root, excluded=()):
@@ -111,10 +124,13 @@ def check_links(root, excluded=()):
                     visible.append((number, re.sub(r"`[^`]*`", "", line)))
             for number, line in visible:
                 targets = [(m.group(1).strip(), False) for m in re.finditer(r"!?\[[^\]\n]*\]\((<[^>]+>|(?:[^()\n]|\([^()]*\))*)\)", line)]
-                targets += [(m.group(1).split("|", 1)[0], True) for m in re.finditer(r"!?\[\[([^\]]+)\]\]", line)]
+                # Inside tables the alias separator is written as \|.
+                targets += [(re.split(r"\\?\|", m.group(1), maxsplit=1)[0], True) for m in re.finditer(r"!?\[\[([^\]]+)\]\]", line)]
                 for m in re.finditer(r"!?\[([^\]]*)\]\[([^\]]*)\]", line):
                     label = (m.group(2) or m.group(1)).strip().casefold()
                     if label not in definitions:
+                        if re.search(r"[A-Za-z0-9_\]\\]$", line[:m.start()]):
+                            continue  # Array access such as dp[i][j] or escaped C\[i][j], not a reference link.
                         issues.append({"文件": str(path.relative_to(root)), "行": number, "链接": m.group(0), "问题": "引用标签未定义"})
                     else:
                         targets.append((definitions[label], False))
@@ -123,19 +139,22 @@ def check_links(root, excluded=()):
                         target = target[1:target.find(">")]
                     else:
                         target = re.split(r'\s+["\']', target, maxsplit=1)[0]
-                    parts = urlsplit(target)
+                    try:
+                        parts = urlsplit(target)
+                    except ValueError:
+                        issues.append({"文件": str(path.relative_to(root)), "行": number, "链接": target, "问题": "链接地址格式无法解析"})
+                        continue
                     if parts.scheme or target.startswith("//"):
                         continue
                     checked += 1
                     dest, fragment = unquote(parts.path), unquote(parts.fragment)
                     candidate = path.parent / dest if dest else path
                     if wiki and dest:
-                        candidates = [candidate, root / dest]
-                        if not Path(dest).suffix:
-                            candidates += [candidate.with_suffix(".md"), (root / dest).with_suffix(".md")]
+                        # Append .md instead of testing the suffix: note names may contain dots (第1.2节).
+                        candidates = [base / name for name in (dest, dest + ".md") for base in (path.parent, root)]
                         candidate = next((p for p in candidates if p.is_file()), candidate)
                         if not candidate.is_file():
-                            matches = filenames.get((dest if Path(dest).suffix else dest + ".md").casefold(), [])
+                            matches = filenames.get((dest + ".md").casefold()) or filenames.get(dest.casefold(), [])
                             if len(matches) == 1:
                                 candidate = matches[0]
                             elif len(matches) > 1:
@@ -148,7 +167,11 @@ def check_links(root, excluded=()):
                     elif not candidate.exists():
                         issue = "本地目标不存在"
                     elif fragment and candidate.suffix.lower() == ".md":
-                        if fragment.casefold() not in heading_anchors(read_text(candidate)):
+                        if wiki and fragment.startswith("^"):
+                            continue  # Block references are outside the documented scope.
+                        content = read_text(candidate)
+                        if (fragment.casefold() not in heading_anchors(content)
+                                and not (wiki and wiki_heading_exists(content, fragment))):
                             issue = "Markdown 标题锚点不存在"
                     if issue:
                         issues.append({"文件": str(path.relative_to(root)), "行": number, "链接": target, "问题": issue})

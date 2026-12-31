@@ -83,6 +83,34 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(report["checked"], 4)
         self.assertEqual(len(report["issues"]), 2)
 
+    def problems(self, text):
+        self.note("a.md", text)
+        report = check_links(self.docs)
+        self.assertFalse(report["errors"])
+        return [(i["链接"], i["问题"]) for i in report["issues"]]
+
+    def test_wiki_links_use_heading_text(self):
+        self.note("b.md", "# 最短 路径\n## C++ 基础\ntext")
+        self.assertEqual(self.problems("[[b#最短 路径]] [[b#C++ 基础]] [[b#最短 路径#C++ 基础]] [[b#^block]]"), [])
+        self.assertEqual(self.problems("[[b#不存在 标题]]"), [("b#不存在 标题", "Markdown 标题锚点不存在")])
+        self.assertEqual(self.problems("[x](b.md#最短-路径)"), [])
+
+    def test_wiki_names_with_dots_and_table_alias(self):
+        (self.docs / "sub").mkdir()
+        self.note("第1.2节 栈.md", "x")
+        self.note("sub/第1.3节 队列.md", "x")
+        self.note("图.png", "x")
+        self.assertEqual(self.problems("[[第1.2节 栈]] [[第1.3节 队列]] ![[图.png]]\n| [[第1.2节 栈\\|栈]] |"), [])
+        self.assertEqual(self.problems("[[第9.9节]]"), [("第9.9节", "本地目标不存在")])
+
+    def test_array_access_is_not_a_reference(self):
+        self.assertEqual(self.problems("状态 dp[i][j]，$f[i][j][k][l]$，C\\[i][j]"), [])
+        self.assertEqual(self.problems("参见[文档][doc]"), [("[文档][doc]", "引用标签未定义")])
+
+    def test_malformed_url_does_not_stop_file(self):
+        self.assertEqual(self.problems("[x](http://[bad)\n[y](missing.md)"),
+                         [("http://[bad", "链接地址格式无法解析"), ("missing.md", "本地目标不存在")])
+
     def test_duplicates_content_not_name(self):
         self.note("a.txt", "same")
         self.note("b.txt", "same")
