@@ -125,6 +125,9 @@ class Library:
                     id INTEGER PRIMARY KEY, title TEXT NOT NULL, due TEXT NOT NULL,
                     minutes INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 2,
                     done INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '');
+                -- Cascading deletes look rows up by these columns; without an index each one scans the table.
+                CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc);
+                CREATE INDEX IF NOT EXISTS postings_chunk ON postings(chunk);
             """)
 
     @contextmanager
@@ -148,9 +151,9 @@ class Library:
             return result
 
     def index(self, root, extensions=TEXT_TYPES):
-        root, files, errors = walk_files(root, [self.path.parent])
+        root, files, walk_errors = walk_files(root, [self.path.parent])
         extensions = set(extensions)
-        report = {"updated": 0, "unchanged": 0, "removed": 0, "errors": errors}
+        report = {"updated": 0, "unchanged": 0, "removed": 0, "errors": list(walk_errors)}
         existing_paths = {str(p.resolve()) for p in files if p.suffix.lower() in extensions}
         with self.connect() as db:
             previous = db.execute("SELECT value FROM meta WHERE key='root'").fetchone()
@@ -193,7 +196,8 @@ class Library:
                             pass
                     report["errors"].append(f"{path.name}：{exc}")
             # Traversal failures might hide existing files; defer removal in that situation.
-            if not errors:
+            # A file that merely fails to parse is still in existing_paths, so it must not block removal.
+            if not walk_errors:
                 for row in db.execute("SELECT id,path FROM docs").fetchall():
                     if row["path"] not in existing_paths:
                         db.execute("DELETE FROM docs WHERE id=?", (row["id"],))

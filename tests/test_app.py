@@ -79,6 +79,26 @@ class AppTests(unittest.TestCase):
         fresh = AppTest.from_file(APP).run(timeout=30)
         self.assertTrue(any(b.label == "Dijkstra" for b in fresh.button))
 
+    def test_bookmark_can_be_refreshed_after_source_changes(self):
+        app = self.app
+        with tempfile.TemporaryDirectory() as notes:
+            note = Path(notes) / "a.md"
+            note.write_text("# 排序\n归并排序旧内容", encoding="utf-8")
+            field(app, "资料目录").set_value(notes)
+            button(app, "保存并建立索引").click().run(timeout=30)
+            self.search("归并")
+            button(app, "收藏").click().run()
+            self.assertTrue(button(app, "已收藏").disabled)
+            note.write_text("# 排序\n归并排序改写后的新内容", encoding="utf-8")
+            button(app, "更新索引").click().run(timeout=30)
+            self.search("归并")
+            self.assertIn("旧内容", self.lib.bookmarks()[0]["text"])
+            button(app, "更新收藏").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(button(app, "已收藏").disabled)
+            self.assertEqual(len(self.lib.bookmarks()), 1)
+            self.assertIn("新内容", self.lib.bookmarks()[0]["text"])
+
     def test_checks_csv_and_bookmark_filter(self):
         app = self.app
         app.sidebar.radio[0].set_value("资料检查").run()

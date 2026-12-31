@@ -243,15 +243,17 @@ if page == "资料检索":
                                mime="text/markdown", width="stretch")
         if not results:
             quiet_empty("没有找到匹配内容", "试试更短的关键词，或切换为“任一关键词”。")
-        saved_positions = {(r["path"], r["line"], r["page"]) for r in library.bookmarks()}
+        saved_snapshots = {(r["path"], r["line"], r["page"]): (r["title"], r["text"])
+                           for r in library.bookmarks()}
         for row in results:
             document_preview(row, row["matched"])
             with st.container(horizontal=True):
-                saved = (row["path"], row["line"], row["page"]) in saved_positions
-                if st.button("已收藏" if saved else "收藏", key=f"save{row['id']}",
+                snapshot = saved_snapshots.get((row["path"], row["line"], row["page"]))
+                saved = snapshot == (row["title"], row["text"])
+                if st.button("已收藏" if saved else "更新收藏" if snapshot else "收藏", key=f"save{row['id']}",
                              icon=":material/bookmark:" if saved else ":material/bookmark_add:", disabled=saved):
                     library.save_bookmark(row)
-                    st.session_state["flash"] = "已收藏片段"
+                    st.session_state["flash"] = "已更新收藏" if snapshot else "已收藏片段"
                     st.rerun()
                 if st.button("加入任务", key=f"task{row['id']}", icon=":material/add_task:"):
                     st.session_state["task_editor"] = {"row": dict(row)}

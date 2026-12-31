@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.library import Library, duplicate_groups
@@ -69,6 +70,33 @@ class CoreTests(unittest.TestCase):
         path.write_bytes(b"\x81")
         self.assertTrue(self.lib.index(self.docs)["errors"])
         self.assertEqual(len(self.lib.search("原文")), 1)
+
+    def test_unreadable_file_does_not_block_removal(self):
+        gone = self.note("gone.md", "# 排序\n归并排序")
+        kept = self.note("kept.md", "原文")
+        self.lib.index(self.docs)
+        gone.unlink()
+        kept.write_bytes(b"\x81")
+        report = self.lib.index(self.docs)
+        self.assertEqual(len(report["errors"]), 1)
+        self.assertEqual(report["removed"], 1)
+        self.assertEqual(self.lib.search("归并"), [])
+        self.assertEqual(len(self.lib.search("原文")), 1)
+
+    def test_traversal_failure_still_defers_removal(self):
+        path = self.note("a.md", "原文")
+        self.lib.index(self.docs)
+        path.unlink()
+        with patch("core.library.walk_files", return_value=(self.docs.resolve(), [], ["无法读取子目录"])):
+            report = self.lib.index(self.docs)
+        self.assertEqual((report["removed"], report["errors"]), (0, ["无法读取子目录"]))
+        self.assertEqual(len(self.lib.search("原文")), 1)
+
+    def test_cascade_delete_uses_indexes(self):
+        with self.lib.connect() as db:
+            for table, column in (("chunks", "doc"), ("postings", "chunk")):
+                plan = db.execute(f"EXPLAIN QUERY PLAN SELECT rowid FROM {table} WHERE {column}=1").fetchone()
+                self.assertIn("SEARCH", plan["detail"], table)
 
     def test_code_section_titles_and_lines(self):
         self.note("a.md", "# 原标题\n```python\n# code is not heading\n```\n## 新标题\n归并")
